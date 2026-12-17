@@ -97,7 +97,7 @@ class TestPgmqMessageBus:
             bus.publish("orders", b'{"id": 1}')
 
         mock_client.create_queue.assert_not_called()
-        mock_client.send.assert_called_once_with("orders", {"_body": '{"id": 1}'})
+        mock_client.send.assert_called_once_with("orders", {"b": '{"id": 1}'})
 
     def test_publish_with_create_exchange_and_unlogged(self):
         with patch("msgbuzz.pgmq.Client") as mock_client_cls:
@@ -112,7 +112,7 @@ class TestPgmqMessageBus:
             )
 
         mock_client.create_queue.assert_called_once_with("orders", unlogged=True)
-        mock_client.send.assert_called_once_with("orders", {"_body": "hello"})
+        mock_client.send.assert_called_once_with("orders", {"b": "hello"})
 
     def test_on_registers_subscriber_and_clamps_values(self):
         cb = MagicMock()
@@ -219,10 +219,10 @@ class TestPgmqMessageBus:
 
 
 class TestPgmqConsumerConfirm:
-    def _make_confirm(self, message=None, msg_id=42):
+    def _make_confirm(self, message=None, msg_id=42, headers=None):
         client = MagicMock()
-        msg = {"_body": "hello"} if message is None else message
-        confirm = PgmqConsumerConfirm(client, "orders", msg_id, msg)
+        msg = {"b": "hello"} if message is None else message
+        confirm = PgmqConsumerConfirm(client, "orders", msg_id, msg, headers=headers)
         return confirm, client, msg
 
     def test_ack(self):
@@ -239,35 +239,49 @@ class TestPgmqConsumerConfirm:
         confirm, client, msg = self._make_confirm(msg_id=11)
         confirm.retry(delay=5500, max_retries=4, ack=True)
 
-        assert msg["_headers"] == {"x-retry-count": 1, "x-max-retries": 4}
-        client.send.assert_called_once_with(queue="orders", message=msg, delay=6)
+        expected_headers = {"x-retry-count": 1, "x-max-retries": 4}
+        client.send.assert_called_once_with(
+            queue="orders", message=msg, headers=expected_headers, delay=6
+        )
         client.delete.assert_called_once_with("orders", 11)
 
     def test_retry_without_ack_preserves_existing_headers_and_increments(self):
         confirm, client, msg = self._make_confirm(
             msg_id=12,
-            message={
-                "_body": "hello",
-                "_headers": {"custom": "val", "x-retry-count": 2},
-            },
+            message={"b": "hello"},
+            headers={"custom": "val", "x-retry-count": 2},
         )
         confirm.retry(delay=1000, max_retries=5, ack=False)
 
-        assert msg["_headers"] == {
+        expected_headers = {
             "custom": "val",
             "x-retry-count": 3,
             "x-max-retries": 5,
         }
-        client.send.assert_called_once_with(queue="orders", message=msg, delay=1)
+        client.send.assert_called_once_with(
+            queue="orders", message=msg, headers=expected_headers, delay=1
+        )
         client.delete.assert_not_called()
 
     def test_retry_clamps_negative_delay_and_min_retries(self):
         confirm, client, msg = self._make_confirm(msg_id=13)
         confirm.retry(delay=-500, max_retries=0, ack=True)
 
-        assert msg["_headers"] == {"x-retry-count": 1, "x-max-retries": 1}
-        client.send.assert_called_once_with(queue="orders", message=msg, delay=0)
+        expected_headers = {"x-retry-count": 1, "x-max-retries": 1}
+        client.send.assert_called_once_with(
+            queue="orders", message=msg, headers=expected_headers, delay=0
+        )
         client.delete.assert_called_once_with("orders", 13)
+
+    def test_retry_exceeding_max_retries_nacks_instead_of_sending(self):
+        confirm, client, _ = self._make_confirm(
+            msg_id=14, headers={"x-retry-count": 3}
+        )
+        confirm.retry(delay=1000, max_retries=3, ack=True)
+
+        client.archive.assert_called_once_with("orders", 14)
+        client.send.assert_not_called()
+        client.delete.assert_not_called()
 
 
 class TestPgmqConsumer:
@@ -292,19 +306,18 @@ class TestPgmqConsumer:
         client.create_queue.assert_called_once_with("events", unlogged=True)
 
     def test_message_expired(self):
-        assert not PgmqConsumer.message_expired(None)  # type: ignore[arg-type]
+        assert not PgmqConsumer.message_expired(None)
         assert not PgmqConsumer.message_expired({})
-        assert not PgmqConsumer.message_expired({"_headers": None})
-        assert not PgmqConsumer.message_expired({"_headers": {"x-retry-count": 2}})
-        assert not PgmqConsumer.message_expired({"_headers": {"x-max-retries": 2}})
+        assert not PgmqConsumer.message_expired({"x-retry-count": 2})
+        assert not PgmqConsumer.message_expired({"x-max-retries": 2})
         assert not PgmqConsumer.message_expired(
-            {"_headers": {"x-retry-count": "3", "x-max-retries": 2}}
+            {"x-retry-count": "3", "x-max-retries": 2}
         )
         assert not PgmqConsumer.message_expired(
-            {"_headers": {"x-retry-count": 2, "x-max-retries": 2}}
+            {"x-retry-count": 2, "x-max-retries": 2}
         )
         assert PgmqConsumer.message_expired(
-            {"_headers": {"x-retry-count": 3, "x-max-retries": 2}}
+            {"x-retry-count": 3, "x-max-retries": 2}
         )
 
     def test_process_data_valid_message_invokes_callback(self):
@@ -313,7 +326,8 @@ class TestPgmqConsumer:
         consumer = self._make_consumer(callback=cb)
         msg_obj = MagicMock(spec=PgmqMessage)
         msg_obj.msg_id = 101
-        msg_obj.message = {"_body": "payload"}
+        msg_obj.message = {"b": "payload"}
+        msg_obj.headers = None
 
         consumer.process_data(client, msg_obj)
 
@@ -331,10 +345,8 @@ class TestPgmqConsumer:
         consumer = self._make_consumer(callback=cb)
         msg_obj = MagicMock(spec=PgmqMessage)
         msg_obj.msg_id = 102
-        msg_obj.message = {
-            "_body": "payload",
-            "_headers": {"x-retry-count": 4, "x-max-retries": 3},
-        }
+        msg_obj.message = {"b": "payload"}
+        msg_obj.headers = {"x-retry-count": 4, "x-max-retries": 3}
 
         consumer.process_data(client, msg_obj)
 
@@ -348,6 +360,7 @@ class TestPgmqConsumer:
         msg_obj = MagicMock(spec=PgmqMessage)
         msg_obj.msg_id = 103
         msg_obj.message = {"unexpected": "field"}
+        msg_obj.headers = None
 
         consumer.process_data(client, msg_obj)
 
@@ -363,7 +376,8 @@ class TestPgmqConsumer:
 
         msg_obj = MagicMock(spec=PgmqMessage)
         msg_obj.msg_id = 1
-        msg_obj.message = {"_body": "hello"}
+        msg_obj.message = {"b": "hello"}
+        msg_obj.headers = None
 
         mock_client = MagicMock()
         mock_client.read_batch.side_effect = [[msg_obj], []]
