@@ -1,3 +1,4 @@
+import signal
 from unittest.mock import MagicMock, call, patch
 
 import pika
@@ -11,6 +12,8 @@ from msgbuzz.rabbitmq import (
     RabbitMqConsumerConfirm,
     RabbitMqMessageBus,
     RabbitMqQueueNameGenerator,
+    _stop_consuming,
+    _stop_consuming_main,
 )
 
 
@@ -187,6 +190,25 @@ class TestRabbitMqConsumer:
         )
         second_channel.close.assert_called_once()
 
+    def test_register_queues_keeps_open_channel_on_queue_declare_error(self):
+        conn = MagicMock()
+        channel = MagicMock()
+        channel.is_closed = False
+
+        def queue_declare_side_effect(**kwargs):
+            if kwargs.get("queue") == "events.worker":
+                raise AMQPError("PRECONDITION_FAILED")
+
+        channel.queue_declare.side_effect = queue_declare_side_effect
+        conn.channel.return_value = channel
+
+        consumer = RabbitMqConsumer(MagicMock(), "events", "worker", MagicMock())
+        consumer.register_queues(conn)
+
+        conn.channel.assert_called_once()
+        channel.queue_bind.assert_any_call(exchange="events", queue="events.worker")
+        channel.close.assert_called_once()
+
     @patch("msgbuzz.rabbitmq.signal.signal")
     @patch("msgbuzz.rabbitmq.signal.getsignal", return_value=None)
     @patch("msgbuzz.rabbitmq.pika.BlockingConnection")
@@ -236,6 +258,26 @@ class TestRabbitMqConsumer:
         assert received[0][1] == b"hello"
 
         channel.start_consuming.assert_called_once()
+        conn.close.assert_called_once()
+
+    @patch("msgbuzz.rabbitmq.signal.signal")
+    @patch("msgbuzz.rabbitmq.signal.getsignal", return_value=None)
+    @patch("msgbuzz.rabbitmq.pika.BlockingConnection")
+    def test_run_without_sigterm(
+        self, mock_blocking_conn, _mock_getsignal, mock_signal, monkeypatch
+    ):
+        monkeypatch.delattr(signal, "SIGTERM", raising=False)
+        conn = MagicMock()
+        channel = MagicMock()
+        conn.channel.return_value = channel
+        mock_blocking_conn.return_value = conn
+
+        consumer = RabbitMqConsumer(MagicMock(), "events", "worker", MagicMock())
+        with patch.object(consumer, "register_queues"):
+            consumer.run()
+
+        mock_signal.assert_called_once()
+        assert mock_signal.call_args.args[0] == signal.SIGINT
         conn.close.assert_called_once()
 
 
@@ -296,6 +338,36 @@ class TestRabbitMqConsumer2:
         assert len(received) == 1
         assert isinstance(received[0][0], RabbitMqConsumerConfirm)
         assert received[0][1] == b"fresh"
+        conn.close.assert_called_once()
+
+    @patch("msgbuzz.rabbitmq.sleep")
+    @patch("msgbuzz.rabbitmq.signal.signal")
+    @patch("msgbuzz.rabbitmq.signal.getsignal", return_value=None)
+    @patch("msgbuzz.rabbitmq.pika.BlockingConnection")
+    def test_run_handles_none_basic_get_and_without_sigterm(
+        self, mock_blocking_conn, _mock_getsignal, mock_signal, mock_sleep, monkeypatch
+    ):
+        monkeypatch.delattr(signal, "SIGTERM", raising=False)
+        conn = MagicMock()
+        channel = MagicMock()
+        conn.channel.return_value = channel
+        mock_blocking_conn.return_value = conn
+
+        registered_handlers = []
+
+        def capture_signal(_sig, handler):
+            registered_handlers.append(handler)
+
+        mock_signal.side_effect = capture_signal
+        channel.basic_get.return_value = None
+        mock_sleep.side_effect = lambda _s: registered_handlers[0](signal.SIGINT, None)
+
+        consumer = RabbitMqConsumer2(MagicMock(), "events", "worker", MagicMock())
+        with patch.object(consumer, "register_queues"):
+            consumer.run()
+
+        mock_signal.assert_called_once()
+        mock_sleep.assert_called_once_with(1)
         conn.close.assert_called_once()
 
 
@@ -387,6 +459,22 @@ class TestRabbitMqMessageBus:
             assert props.expiration == "30000"
             mock_channel.close.assert_called_once()
 
+    def test_publish_without_create_exchange(self):
+        with patch("msgbuzz.rabbitmq.pika.BlockingConnection") as mock_conn_cls:
+            mock_conn = MagicMock()
+            mock_conn.is_closed = False
+            mock_channel = MagicMock()
+            mock_conn.channel.return_value = mock_channel
+            mock_conn_cls.return_value = mock_conn
+
+            bus = RabbitMqMessageBus()
+            bus.publish("orders", b"hello", persistent=False, create_exchange=False)
+
+            mock_channel.exchange_declare.assert_not_called()
+            pub_kwargs = mock_channel.basic_publish.call_args.kwargs
+            assert pub_kwargs["properties"].delivery_mode == 1
+            mock_channel.close.assert_called_once()
+
     def test_publish_retries_once_on_amqp_error(self):
         bus = RabbitMqMessageBus()
         with patch.object(
@@ -463,3 +551,114 @@ class TestRabbitMqMessageBus:
             c2_b.start.assert_called_once()
             c1.run.assert_not_called()
             assert mock_signal.call_count >= 1
+
+    @patch("msgbuzz.rabbitmq.signal.signal")
+    @patch("msgbuzz.rabbitmq.signal.getsignal", return_value=None)
+    def test_start_consuming_multiple_consumers_without_sigterm(
+        self, _mock_getsignal, mock_signal, monkeypatch
+    ):
+        monkeypatch.delattr(signal, "SIGTERM", raising=False)
+        bus = RabbitMqMessageBus()
+        bus.on("topic1", "group1", MagicMock(), workers=2)
+
+        with patch("msgbuzz.rabbitmq.RabbitMqConsumer", side_effect=[MagicMock(), MagicMock()]):
+            bus.start_consuming()
+
+        mock_signal.assert_called_once()
+        assert mock_signal.call_args.args[0] == signal.SIGINT
+
+
+class TestRabbitMqSignalHandlers:
+    def test_stop_consuming_main_terminates_kills_and_calls_prev(self):
+        alive_proc = MagicMock()
+        alive_proc.is_alive.return_value = True
+        dead_proc = MagicMock()
+        dead_proc.is_alive.return_value = False
+        prev_handler = MagicMock()
+
+        _stop_consuming_main(
+            signal.SIGINT,
+            None,
+            procs=[alive_proc, dead_proc],
+            prev_handler=prev_handler,
+            timeout=3,
+        )
+
+        alive_proc.terminate.assert_called_once_with()
+        dead_proc.terminate.assert_called_once_with()
+        alive_proc.join.assert_called_once_with(3)
+        dead_proc.join.assert_called_once_with(3)
+        alive_proc.kill.assert_called_once_with()
+        dead_proc.kill.assert_not_called()
+        prev_handler.assert_called_once_with(signal.SIGINT, None)
+
+    def test_stop_consuming_main_reraises_when_sig_dfl(self):
+        proc = MagicMock()
+        proc.is_alive.return_value = False
+
+        with (
+            patch("msgbuzz.rabbitmq.signal.signal") as mock_signal,
+            patch("msgbuzz.rabbitmq.signal.raise_signal") as mock_raise,
+        ):
+            _stop_consuming_main(
+                signal.SIGINT,
+                None,
+                procs=[proc],
+                prev_handler=signal.SIG_DFL,
+            )
+
+        mock_signal.assert_called_once_with(signal.SIGINT, signal.SIG_DFL)
+        mock_raise.assert_called_once_with(signal.SIGINT)
+
+    def test_stop_consuming_main_ignores_non_callable_non_dfl_prev(self):
+        proc = MagicMock()
+        proc.is_alive.return_value = False
+
+        with (
+            patch("msgbuzz.rabbitmq.signal.signal") as mock_signal,
+            patch("msgbuzz.rabbitmq.signal.raise_signal") as mock_raise,
+        ):
+            _stop_consuming_main(
+                signal.SIGINT,
+                None,
+                procs=[proc],
+                prev_handler=signal.SIG_IGN,
+            )
+
+        proc.terminate.assert_called_once_with()
+        mock_signal.assert_not_called()
+        mock_raise.assert_not_called()
+
+    def test_stop_consuming_without_breaker_or_chan_calls_prev(self):
+        prev_handler = MagicMock()
+
+        _stop_consuming(
+            signal.SIGINT,
+            None,
+            chan=None,
+            prev_handler=prev_handler,
+            breaker=None,
+        )
+
+        prev_handler.assert_called_once_with(signal.SIGINT, None)
+
+    def test_stop_consuming_reraises_when_sig_dfl(self):
+        chan = MagicMock()
+        breaker = {"break": False}
+
+        with (
+            patch("msgbuzz.rabbitmq.signal.signal") as mock_signal,
+            patch("msgbuzz.rabbitmq.signal.raise_signal") as mock_raise,
+        ):
+            _stop_consuming(
+                signal.SIGINT,
+                None,
+                chan=chan,
+                prev_handler=signal.SIG_DFL,
+                breaker=breaker,
+            )
+
+        assert breaker["break"] is True
+        chan.stop_consuming.assert_called_once_with()
+        mock_signal.assert_called_once_with(signal.SIGINT, signal.SIG_DFL)
+        mock_raise.assert_called_once_with(signal.SIGINT)

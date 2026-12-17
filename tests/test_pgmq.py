@@ -217,6 +217,22 @@ class TestPgmqMessageBus:
         if hasattr(signal, "SIGTERM"):
             assert signal.SIGTERM in registered_signals
 
+    def test_start_consuming_multiple_consumers_without_sigterm(self, monkeypatch):
+        monkeypatch.delattr(signal, "SIGTERM", raising=False)
+        c1, c2 = MagicMock(), MagicMock()
+        with (
+            patch("msgbuzz.pgmq.Client"),
+            patch("msgbuzz.pgmq.PgmqConsumer", side_effect=[c1, c2]),
+            patch("msgbuzz.pgmq.signal.getsignal", return_value=signal.SIG_DFL),
+            patch("msgbuzz.pgmq.signal.signal") as mock_signal,
+        ):
+            bus = PgmqMessageBus()
+            bus.on("topic_a", "g", MagicMock(), workers=2)
+            bus.start_consuming()
+
+        mock_signal.assert_called_once()
+        assert mock_signal.call_args.args[0] == signal.SIGINT
+
 
 class TestPgmqConsumerConfirm:
     def _make_confirm(self, message=None, msg_id=42, headers=None):
@@ -437,6 +453,37 @@ class TestPgmqConsumer:
         mock_client_cls.assert_called_once_with()
         mock_client.close.assert_called_once_with()
 
+    def test_run_connection_string_without_db_path_and_without_sigterm(self, monkeypatch):
+        monkeypatch.delattr(signal, "SIGTERM", raising=False)
+        consumer = self._make_consumer(connection_string="postgresql://u:p@dbhost:5434")
+        mock_client = MagicMock()
+        mock_client.read_batch.return_value = []
+        captured_handlers = {}
+
+        def fake_signal(sig, handler):
+            captured_handlers[sig] = handler
+
+        def fake_sleep(_interval):
+            captured_handlers[signal.SIGINT](signal.SIGINT, None)
+
+        with (
+            patch("msgbuzz.pgmq.Client", return_value=mock_client) as mock_client_cls,
+            patch("msgbuzz.pgmq.signal.getsignal", return_value=None),
+            patch("msgbuzz.pgmq.signal.signal", side_effect=fake_signal) as mock_signal,
+            patch("msgbuzz.pgmq.time.sleep", side_effect=fake_sleep),
+        ):
+            consumer.run()
+
+        mock_client_cls.assert_called_once_with(
+            host="dbhost",
+            port="5434",
+            database="postgres",
+            username="u",
+            password="p",
+        )
+        mock_signal.assert_called_once()
+        mock_client.close.assert_called_once_with()
+
 
 class TestSignalHandlers:
     def test_parent_signal_handler_terminates_kills_and_calls_prev(self):
@@ -505,3 +552,31 @@ class TestSignalHandlers:
         assert breaker["break"] is True
         mock_signal.assert_called_once_with(signal.SIGINT, signal.SIG_DFL)
         mock_raise.assert_called_once_with(signal.SIGINT)
+
+    def test_parent_signal_handler_ignores_non_callable_non_dfl_prev(self):
+        proc = MagicMock()
+        proc.is_alive.return_value = False
+
+        with (
+            patch("msgbuzz.pgmq.signal.signal") as mock_signal,
+            patch("msgbuzz.pgmq.signal.raise_signal") as mock_raise,
+        ):
+            parent_signal_handler(
+                signal.SIGINT,
+                None,
+                procs=[proc],
+                prev_handler=signal.SIG_IGN,
+            )
+
+        proc.terminate.assert_called_once_with()
+        mock_signal.assert_not_called()
+        mock_raise.assert_not_called()
+
+    def test_child_signal_handler_without_breaker(self):
+        prev_handler = MagicMock()
+
+        child_signal_handler(
+            signal.SIGINT, None, breaker=None, prev_handler=prev_handler
+        )
+
+        prev_handler.assert_called_once_with(signal.SIGINT, None)

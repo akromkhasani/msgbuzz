@@ -204,6 +204,23 @@ class TestSupabaseMessageBus:
         if hasattr(signal, "SIGTERM"):
             assert signal.SIGTERM in registered_signals
 
+    def test_start_consuming_multiple_consumers_without_sigterm(self, monkeypatch):
+        monkeypatch.delattr(signal, "SIGTERM", raising=False)
+        c1, c2 = MagicMock(), MagicMock()
+        with (
+            patch("msgbuzz.supabase.ClientOptions"),
+            patch("msgbuzz.supabase.create_client"),
+            patch("msgbuzz.supabase.SupabaseConsumer", side_effect=[c1, c2]),
+            patch("msgbuzz.supabase.signal.getsignal", return_value=signal.SIG_DFL),
+            patch("msgbuzz.supabase.signal.signal") as mock_signal,
+        ):
+            bus = SupabaseMessageBus("https://example.supabase.co", "anon-key")
+            bus.on("topic_a", "g", MagicMock(), workers=2)
+            bus.start_consuming()
+
+        mock_signal.assert_called_once()
+        assert mock_signal.call_args.args[0] == signal.SIGINT
+
 
 class TestSupabaseConsumerConfirm:
     def _make_confirm(self, message=None, msg_id=42):
@@ -436,6 +453,35 @@ class TestSupabaseConsumer:
         assert body == b"hello"
         mock_sleep.assert_called_once_with(2)
 
+    def test_run_without_sigterm(self, monkeypatch):
+        monkeypatch.delattr(signal, "SIGTERM", raising=False)
+        consumer = self._make_consumer()
+
+        resp_empty = MagicMock()
+        resp_empty.data = []
+
+        mock_client = MagicMock()
+        mock_client.rpc.return_value.execute.return_value = resp_empty
+
+        captured_handlers = {}
+
+        def fake_signal(sig, handler):
+            captured_handlers[sig] = handler
+
+        def fake_sleep(_interval):
+            captured_handlers[signal.SIGINT](signal.SIGINT, None)
+
+        with (
+            patch("msgbuzz.supabase.ClientOptions"),
+            patch("msgbuzz.supabase.create_client", return_value=mock_client),
+            patch("msgbuzz.supabase.signal.getsignal", return_value=None),
+            patch("msgbuzz.supabase.signal.signal", side_effect=fake_signal) as mock_signal,
+            patch("msgbuzz.supabase.time.sleep", side_effect=fake_sleep),
+        ):
+            consumer.run()
+
+        mock_signal.assert_called_once()
+
 
 class TestSignalHandlers:
     def test_parent_signal_handler_terminates_kills_and_calls_prev(self):
@@ -478,6 +524,25 @@ class TestSignalHandlers:
 
         mock_signal.assert_called_once_with(signal.SIGINT, signal.SIG_DFL)
         mock_raise.assert_called_once_with(signal.SIGINT)
+
+    def test_parent_signal_handler_ignores_non_callable_non_dfl_prev(self):
+        proc = MagicMock()
+        proc.is_alive.return_value = False
+
+        with (
+            patch("msgbuzz.supabase.signal.signal") as mock_signal,
+            patch("msgbuzz.supabase.signal.raise_signal") as mock_raise,
+        ):
+            parent_signal_handler(
+                signal.SIGINT,
+                None,
+                procs=[proc],
+                prev_handler=signal.SIG_IGN,
+            )
+
+        proc.terminate.assert_called_once_with()
+        mock_signal.assert_not_called()
+        mock_raise.assert_not_called()
 
     def test_child_signal_handler_sets_breaker_and_calls_prev(self):
         breaker = {"break": False}
