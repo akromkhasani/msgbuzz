@@ -4,7 +4,7 @@ description = "Generic message bus abstraction. Supported implementation: Rabbit
 readme = { file = "README.md", content-type = "text/markdown" }
 authors = [{ name = "Akrom Khasani", email = "akromkhasani@gmail.com" }]
 requires-python = ">=3.11"
-dependencies = ["pika~=1.5.0"]
+dependencies = ["pika~=1.5.2"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Operating System :: OS Independent",
@@ -13,7 +13,7 @@ classifiers = [
 dynamic = ["version"]
 
 [project.optional-dependencies]
-supabase = ["supabase~=2.34.1"]
+supabase = ["supabase~=2.34.2"]
 pgmq = ["pgmq~=1.1.5"]
 
 [project.urls]
