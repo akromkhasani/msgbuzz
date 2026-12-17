@@ -475,7 +475,9 @@ class TestSupabaseConsumer:
             patch("msgbuzz.supabase.ClientOptions"),
             patch("msgbuzz.supabase.create_client", return_value=mock_client),
             patch("msgbuzz.supabase.signal.getsignal", return_value=None),
-            patch("msgbuzz.supabase.signal.signal", side_effect=fake_signal) as mock_signal,
+            patch(
+                "msgbuzz.supabase.signal.signal", side_effect=fake_signal
+            ) as mock_signal,
             patch("msgbuzz.supabase.time.sleep", side_effect=fake_sleep),
         ):
             consumer.run()

@@ -561,7 +561,9 @@ class TestRabbitMqMessageBus:
         bus = RabbitMqMessageBus()
         bus.on("topic1", "group1", MagicMock(), workers=2)
 
-        with patch("msgbuzz.rabbitmq.RabbitMqConsumer", side_effect=[MagicMock(), MagicMock()]):
+        with patch(
+            "msgbuzz.rabbitmq.RabbitMqConsumer", side_effect=[MagicMock(), MagicMock()]
+        ):
             bus.start_consuming()
 
         mock_signal.assert_called_once()

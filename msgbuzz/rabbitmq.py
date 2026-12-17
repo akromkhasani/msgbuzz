@@ -17,7 +17,7 @@ _logger = logging.getLogger(__name__)
 
 class RabbitMqMessageBus(MessageBus):
 
-    def __init__(self, host="localhost", port=5672, url=None, **kwargs):
+    def __init__(self, host="127.0.0.1", port=5672, url=None, **kwargs):
         self.host = host
         self.port = port
         self.url = url

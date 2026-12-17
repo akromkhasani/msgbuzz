@@ -164,7 +164,7 @@ class TestPgmqMessageBus:
             patch("msgbuzz.pgmq.PgmqConsumer") as mock_consumer_cls,
         ):
             bus = PgmqMessageBus(
-                connection_string="postgresql://localhost/db",
+                connection_string="postgresql://127.0.0.1/db",
                 message_timeout_seconds=300,
             )
             bus.on(
@@ -179,7 +179,7 @@ class TestPgmqMessageBus:
             bus.start_consuming()
 
         mock_consumer_cls.assert_called_once_with(
-            "postgresql://localhost/db",
+            "postgresql://127.0.0.1/db",
             "events",
             cb,
             300,
@@ -290,9 +290,7 @@ class TestPgmqConsumerConfirm:
         client.delete.assert_called_once_with("orders", 13)
 
     def test_retry_exceeding_max_retries_nacks_instead_of_sending(self):
-        confirm, client, _ = self._make_confirm(
-            msg_id=14, headers={"x-retry-count": 3}
-        )
+        confirm, client, _ = self._make_confirm(msg_id=14, headers={"x-retry-count": 3})
         confirm.retry(delay=1000, max_retries=3, ack=True)
 
         client.archive.assert_called_once_with("orders", 14)
@@ -332,9 +330,7 @@ class TestPgmqConsumer:
         assert not PgmqConsumer.message_expired(
             {"x-retry-count": 2, "x-max-retries": 2}
         )
-        assert PgmqConsumer.message_expired(
-            {"x-retry-count": 3, "x-max-retries": 2}
-        )
+        assert PgmqConsumer.message_expired({"x-retry-count": 3, "x-max-retries": 2})
 
     def test_process_data_valid_message_invokes_callback(self):
         cb = MagicMock()
@@ -453,7 +449,9 @@ class TestPgmqConsumer:
         mock_client_cls.assert_called_once_with()
         mock_client.close.assert_called_once_with()
 
-    def test_run_connection_string_without_db_path_and_without_sigterm(self, monkeypatch):
+    def test_run_connection_string_without_db_path_and_without_sigterm(
+        self, monkeypatch
+    ):
         monkeypatch.delattr(signal, "SIGTERM", raising=False)
         consumer = self._make_consumer(connection_string="postgresql://u:p@dbhost:5434")
         mock_client = MagicMock()
