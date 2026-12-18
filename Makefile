@@ -1,9 +1,12 @@
+ENV_FILE ?= .env-test
+
 init:
 	uv sync --all-extras --no-install-project
 
 test:
-	pytest
+	pytest --envfile $(ENV_FILE)
 
 test-integration:
-	docker compose -f tests/docker-compose.yaml up -d --wait
-	pytest -m integration --no-cov; status=$$?; docker compose -f tests/docker-compose.yaml down -v; exit $$status
+	docker compose --env-file $(ENV_FILE) -f tests/docker-compose.yaml up -d --wait
+	pytest --envfile $(ENV_FILE) -m integration --no-cov; status=$$?; \
+		docker compose --env-file $(ENV_FILE) -f tests/docker-compose.yaml down -v; exit $$status

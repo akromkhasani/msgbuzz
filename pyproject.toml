@@ -31,12 +31,13 @@ exclude = ["tests", "tests*", "examples", "examples*"]
 version = { attr = "msgbuzz.__version__" }
 
 [dependency-groups]
-dev = ["pytest~=9.2.0", "pytest-cov~=7.1.0"]
+dev = ["pytest~=9.2.0", "pytest-cov~=7.1.0", "pytest-dotenv~=0.5.2"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "--cov -m 'not integration'"
+env_files = [".env-test"]
 markers = [
     "integration: integration tests requiring external services (RabbitMQ, PgMQ)",
 ]

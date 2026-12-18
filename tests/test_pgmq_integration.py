@@ -16,7 +16,7 @@ def _pgmq_connection_string() -> str:
     host = "127.0.0.1"
     port = os.environ.get("PGMQ_PORT", "5432")
     user = os.environ.get("PGMQ_USER", "postgres")
-    password = os.environ.get("PGMQ_PASS", "postgres")
+    password = os.environ.get("PGMQ_PASSWORD", "postgres")
     db = os.environ.get("PGMQ_DB", "postgres")
     return f"postgresql://{user}:{password}@{host}:{port}/{db}"
 
