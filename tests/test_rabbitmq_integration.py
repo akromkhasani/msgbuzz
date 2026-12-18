@@ -40,7 +40,7 @@ def _wait_for_queue(queue_name: str, timeout: float = 10.0) -> None:
     deadline = time.monotonic() + timeout
     params = _conn_params()
     while time.monotonic() < deadline:
-        conn = pika.BlockingConnection(params)
+        conn = pika.Connection(params)
         try:
             ch = conn.channel()
             ch.queue_declare(queue=queue_name, passive=True)
@@ -84,7 +84,7 @@ def _stop_consumer(proc: mp.Process) -> None:
 
 def _cleanup_topic(topic: str, group: str) -> None:
     names = RabbitMqQueueNameGenerator(topic, group)
-    conn = pika.BlockingConnection(_conn_params())
+    conn = pika.Connection(_conn_params())
     try:
         ch = conn.channel()
         for q in (names.queue_name(), names.retry_queue_name(), names.dlx_queue_name()):
@@ -120,7 +120,7 @@ class TestRabbitMqIntegration:
                 assert received == b"hello rabbitmq"
 
                 # Verify message was acked and removed from queue
-                conn = pika.BlockingConnection(_conn_params())
+                conn = pika.Connection(_conn_params())
                 try:
                     res = conn.channel().queue_declare(
                         queue=names.queue_name(), passive=True
@@ -157,7 +157,7 @@ class TestRabbitMqIntegration:
                 deadline = time.monotonic() + 5.0
                 dlx_body = None
                 while time.monotonic() < deadline:
-                    conn = pika.BlockingConnection(_conn_params())
+                    conn = pika.Connection(_conn_params())
                     try:
                         method, _props, body = conn.channel().basic_get(
                             names.dlx_queue_name(), auto_ack=True
@@ -227,7 +227,7 @@ class TestRabbitMqIntegration:
                 deadline = time.monotonic() + 5.0
                 dlx_body = None
                 while time.monotonic() < deadline:
-                    conn = pika.BlockingConnection(_conn_params())
+                    conn = pika.Connection(_conn_params())
                     try:
                         method, _props, body = conn.channel().basic_get(
                             names.dlx_queue_name(), auto_ack=True
