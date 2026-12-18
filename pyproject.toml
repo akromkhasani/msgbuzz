@@ -39,7 +39,7 @@ pythonpath = ["."]
 addopts = "--cov -m 'not integration'"
 env_files = [".env-test"]
 markers = [
-    "integration: integration tests requiring external services (RabbitMQ, PgMQ)",
+    "integration: integration tests requiring external services (RabbitMQ, PgMQ) using docker compose",
 ]
 
 [tool.coverage.run]
