@@ -36,7 +36,10 @@ dev = ["pytest~=9.2.0", "pytest-cov~=7.1.0"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
-addopts = "--cov"
+addopts = "--cov -m 'not integration'"
+markers = [
+    "integration: integration tests requiring external services (RabbitMQ, PgMQ)",
+]
 
 [tool.coverage.run]
 branch = true
