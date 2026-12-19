@@ -564,6 +564,11 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+all = [
+    { name = "pgmq" },
+    { name = "redis", extra = ["hiredis"] },
+    { name = "supabase" },
+]
 pgmq = [
     { name = "pgmq" },
 ]
@@ -583,12 +588,13 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "msgbuzz", extras = ["pgmq", "redis", "supabase"], marker = "extra == 'all'" },
     { name = "pgmq", marker = "extra == 'pgmq'", specifier = "~=1.1.5" },
     { name = "pika", specifier = "~=1.5.2" },
     { name = "redis", extras = ["hiredis"], marker = "extra == 'redis'", specifier = "~=8.2.1" },
     { name = "supabase", marker = "extra == 'supabase'", specifier = "~=2.34.2" },
 ]
-provides-extras = ["supabase", "pgmq", "redis"]
+provides-extras = ["supabase", "pgmq", "redis", "all"]
 
 [package.metadata.requires-dev]
 dev = [
