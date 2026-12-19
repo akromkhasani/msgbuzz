@@ -1,6 +1,6 @@
 [project]
 name = "msgbuzz"
-description = "Generic message bus abstraction. Supported implementation: RabbitMQ, Supabase Queue, PgMQ."
+description = "Generic message bus abstraction. Supported implementation: RabbitMQ (default), Supabase Queue, PgMQ, Redis."
 readme = { file = "README.md", content-type = "text/markdown" }
 authors = [{ name = "Akrom Khasani", email = "akromkhasani@gmail.com" }]
 requires-python = ">=3.11"
@@ -15,6 +15,8 @@ dynamic = ["version"]
 [project.optional-dependencies]
 supabase = ["supabase~=2.34.2"]
 pgmq = ["pgmq~=1.1.5"]
+redis = ["redis[hiredis]~=8.2.1"]
+all = ["msgbuzz[supabase,pgmq,redis]"]
 
 [project.urls]
 Homepage = "https://github.com/akromkhasani/msgbuzz"

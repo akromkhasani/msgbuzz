@@ -35,3 +35,24 @@ services:
       timeout: 5s
       retries: 5
       start_period: 30s
+
+  redis:
+    image: redis:8-alpine
+    restart: unless-stopped
+    environment:
+      REDIS_USER: ${REDIS_USER:-msgbuzz}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-msgbuzz}
+    command:
+      - "sh"
+      - "-c"
+      - 'exec redis-server --user default off --user "$REDIS_USER" on ">$REDIS_PASSWORD" "~*" "&*" "+@all"'
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test:
+        - "CMD-SHELL"
+        - 'redis-cli --user "$REDIS_USER" --pass "$REDIS_PASSWORD" ping | grep -q PONG'
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
