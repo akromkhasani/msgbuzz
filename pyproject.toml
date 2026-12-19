@@ -15,6 +15,7 @@ dynamic = ["version"]
 [project.optional-dependencies]
 supabase = ["supabase~=2.34.2"]
 pgmq = ["pgmq~=1.1.5"]
+redis = ["redis~=8.2.1"]
 
 [project.urls]
 Homepage = "https://github.com/akromkhasani/msgbuzz"

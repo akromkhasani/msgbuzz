@@ -25,6 +25,15 @@ wheels = [
 ]
 
 [[package]]
+name = "async-timeout"
+version = "5.0.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/a5/ae/136395dfbfe00dfc94da3f3e136d0b13f394cba8f4841120e34226265780/async_timeout-5.0.1.tar.gz", hash = "sha256:d9321a7a3d5a6a5e187e824d2fa0793ce379a202935782d555d6e9d2735677d3", size = 9274, upload-time = "2024-11-06T16:41:39.6Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/fe/ba/e2081de779ca30d473f21f5b30e0e737c438205440784c7dfc81efc2b029/async_timeout-5.0.1-py3-none-any.whl", hash = "sha256:39e3809566ff85354557ec2398b55e096c8364bacac9405a7a1fa429e77fe76c", size = 6233, upload-time = "2024-11-06T16:41:37.9Z" },
+]
+
+[[package]]
 name = "certifi"
 version = "2026.11.20"
 source = { registry = "https://pypi.org/simple" }
@@ -452,6 +461,9 @@ dependencies = [
 pgmq = [
     { name = "pgmq" },
 ]
+redis = [
+    { name = "redis" },
+]
 supabase = [
     { name = "supabase" },
 ]
@@ -467,9 +479,10 @@ dev = [
 requires-dist = [
     { name = "pgmq", marker = "extra == 'pgmq'", specifier = "~=1.1.5" },
     { name = "pika", specifier = "~=1.5.2" },
+    { name = "redis", marker = "extra == 'redis'", specifier = "~=8.2.1" },
     { name = "supabase", marker = "extra == 'supabase'", specifier = "~=2.34.2" },
 ]
-provides-extras = ["supabase", "pgmq"]
+provides-extras = ["supabase", "pgmq", "redis"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -1220,6 +1233,18 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/9d/e4/c99cf1e095510970785d03c3bbee3abad5ca89d7f8734f2e032c497a7fff/realtime-2.34.2.tar.gz", hash = "sha256:b409f14b1bbcf52e4d6096cc432ead861d90d5ef53155ac9da67875ef1f35281", size = 24730, upload-time = "2026-12-15T09:05:38.07Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/ea/88/f7ba17f1b0da45099ed66488f2a10d3da5c5fe1201955bb3bf239993e510/realtime-2.34.2-py3-none-any.whl", hash = "sha256:f38e14f674086a57c8f51cfad1d0eeea16c094cb107c096309f9084b08b61e4a", size = 27378, upload-time = "2026-12-15T09:05:32.937Z" },
+]
+
+[[package]]
+name = "redis"
+version = "8.2.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "async-timeout", marker = "python_full_version < '3.11.3'" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/82/98/b959e0b1c336b3057d1e7b647dc4a11915be1b52314ee00ca85bde731f33/redis-8.2.1.tar.gz", hash = "sha256:5006c60d5f9d2e907cd8e6c6c86353cac4e98373a3325f12bbfca8d160c5f9c7", size = 5927942, upload-time = "2026-12-14T14:36:38.114Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/e4/ac/32e3a507056214c5432fd1912784d1ba69330b0eef434873531c5b467994/redis-8.2.1-py3-none-any.whl", hash = "sha256:950fa56fe0e16d12f82ab793875f7516dcb3d0d42151accbdfed5a8775c971b1", size = 752147, upload-time = "2026-12-14T14:36:36.881Z" },
 ]
 
 [[package]]
