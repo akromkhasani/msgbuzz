@@ -57,7 +57,7 @@ class TestRedisConsumerConfirm:
     ):
         client = MagicMock()
         names = RedisStreamNameGenerator("topic", "group")
-        fields = {b"body": b"payload"}
+        fields = {b"b": b"payload"}
         confirm = RedisConsumerConfirm(
             client,
             names,
@@ -125,9 +125,9 @@ class TestRedisConsumerConfirm:
         decoded = json.loads(raw_payload.decode("utf-8"))
         assert decoded == {
             "id": "3-0",
-            "body": base64.b64encode(b"payload").decode("ascii"),
-            "retries": 2,
-            "max_retries": 3,
+            "b": base64.b64encode(b"payload").decode("ascii"),
+            "r": 2,
+            "mr": 3,
         }
         pipe.xack.assert_called_once_with("topic", "group", b"3-0")
         pipe.execute.assert_called_once_with()
@@ -163,17 +163,17 @@ class TestRedisMessageBus:
             bus = RedisMessageBus(maxlen=100)
             bus.publish("orders", b"hello")
             mock_client.xadd.assert_called_with(
-                "orders", {b"body": b"hello"}, maxlen=100, approximate=True
+                "orders", {b"b": b"hello"}, maxlen=100, approximate=True
             )
 
             bus.publish("orders", b"world", maxlen=50)
             mock_client.xadd.assert_called_with(
-                "orders", {b"body": b"world"}, maxlen=50, approximate=True
+                "orders", {b"b": b"world"}, maxlen=50, approximate=True
             )
 
             bus_no_max = RedisMessageBus()
             bus_no_max.publish("orders", b"raw")
-            mock_client.xadd.assert_called_with("orders", {b"body": b"raw"})
+            mock_client.xadd.assert_called_with("orders", {b"b": b"raw"})
 
     def test_start_consuming_empty(self):
         bus = RedisMessageBus()
@@ -365,17 +365,17 @@ class TestRedisConsumer:
         raw1 = json.dumps(
             {
                 "id": "1-0",
-                "body": base64.b64encode(b"msg1").decode("ascii"),
-                "retries": 1,
-                "max_retries": 3,
+                "b": base64.b64encode(b"msg1").decode("ascii"),
+                "r": 1,
+                "mr": 3,
             }
         ).encode("utf-8")
         raw2 = json.dumps(
             {
                 "id": "2-0",
-                "body": base64.b64encode(b"msg2").decode("ascii"),
-                "retries": 2,
-                "max_retries": 3,
+                "b": base64.b64encode(b"msg2").decode("ascii"),
+                "r": 2,
+                "mr": 3,
             }
         ).encode("utf-8")
         client.zrangebyscore.return_value = [raw1, raw2]
@@ -385,7 +385,7 @@ class TestRedisConsumer:
         consumer._promote_due_retries(client)
         client.xadd.assert_called_once_with(
             "topic.group__retry_stream",
-            {b"body": b"msg1", b"retries": b"1", b"max_retries": b"3"},
+            {b"b": b"msg1", b"r": b"1", b"mr": b"3"},
         )
 
     def test_reclaim_pending(self):
@@ -393,10 +393,10 @@ class TestRedisConsumer:
         client = MagicMock()
         client.xautoclaim.side_effect = [
             (b"0-0", []),
-            (b"0-0", [(b"1-0", {b"body": b"reclaimed"})]),
+            (b"0-0", [(b"1-0", {b"b": b"reclaimed"})]),
         ]
         res = consumer._reclaim_pending(client, "c1")
-        assert res == [("topic", [(b"1-0", {b"body": b"reclaimed"})])]
+        assert res == [("topic", [(b"1-0", {b"b": b"reclaimed"})])]
 
         consumer_disabled, _ = self._make_consumer(claim_idle_ms=0)
         assert consumer_disabled._reclaim_pending(client, "c1") == []
@@ -405,10 +405,10 @@ class TestRedisConsumer:
         consumer, cb = self._make_consumer()
         client = MagicMock()
         entries = [
-            (b"1-0", {b"body": b"ok"}),
+            (b"1-0", {b"b": b"ok"}),
             (
                 b"2-0",
-                {b"body": b"expired", b"retries": b"4", b"max_retries": b"3"},
+                {b"b": b"expired", b"r": b"4", b"mr": b"3"},
             ),
         ]
         consumer._handle_entries(client, b"topic", entries)
@@ -419,7 +419,7 @@ class TestRedisConsumer:
         assert body == b"ok"
         client.xadd.assert_called_once_with(
             "topic.group__failed",
-            {b"body": b"expired", b"retries": b"4", b"max_retries": b"3"},
+            {b"b": b"expired", b"r": b"4", b"mr": b"3"},
         )
         client.xack.assert_called_once_with("topic", "group", b"2-0")
 
@@ -429,10 +429,10 @@ class TestRedisConsumer:
         )
         client = MagicMock()
         entries = [
-            (b"1-0", {b"body": b"ok"}),
+            (b"1-0", {b"b": b"ok"}),
             (
                 b"2-0",
-                {b"body": b"expired", b"retries": b"4", b"max_retries": b"3"},
+                {b"b": b"expired", b"r": b"4", b"mr": b"3"},
             ),
         ]
         consumer._handle_entries(client, b"topic", entries)
@@ -450,7 +450,7 @@ class TestRedisConsumer:
         client = MagicMock()
         client.zrangebyscore.return_value = []
         client.xreadgroup.return_value = []
-        client.xautoclaim.return_value = (b"0-0", [(b"1-0", {b"body": b"hi"})])
+        client.xautoclaim.return_value = (b"0-0", [(b"1-0", {b"b": b"hi"})])
 
         consumer._read_once(client, "c1")
         cb.assert_called_once()
@@ -459,7 +459,7 @@ class TestRedisConsumer:
         consumer, cb = self._make_consumer()
         client = MagicMock()
         client.zrangebyscore.return_value = []
-        client.xreadgroup.return_value = [(b"topic", [(b"1-0", {b"body": b"direct"})])]
+        client.xreadgroup.return_value = [(b"topic", [(b"1-0", {b"b": b"direct"})])]
 
         consumer._read_once(client, "c1")
         cb.assert_called_once()
@@ -496,6 +496,6 @@ class TestRedisConsumer:
             mock_sleep.assert_called_once_with(1)
             cb.assert_not_called()
 
-        client.xreadgroup.return_value = [(b"topic", [(b"1-0", {b"body": b"poll"})])]
+        client.xreadgroup.return_value = [(b"topic", [(b"1-0", {b"b": b"poll"})])]
         consumer._read_once(client, "c1")
         cb.assert_called_once()
