@@ -84,7 +84,7 @@ class TestSupabaseMessageBus:
             "send",
             {
                 "queue_name": "orders",
-                "message": {"_body": '{"id": 1}'},
+                "message": {"b": '{"id": 1}'},
             },
         )
         mock_client.rpc.return_value.execute.assert_called_once_with()
@@ -225,7 +225,7 @@ class TestSupabaseMessageBus:
 class TestSupabaseConsumerConfirm:
     def _make_confirm(self, message=None, msg_id=42):
         client = MagicMock()
-        msg = {"_body": "hello"} if message is None else message
+        msg = {"b": "hello"} if message is None else message
         confirm = SupabaseConsumerConfirm(client, "orders", msg_id, msg)
         return confirm, client, msg
 
@@ -253,7 +253,7 @@ class TestSupabaseConsumerConfirm:
         confirm, client, msg = self._make_confirm(msg_id=11)
         confirm.retry(delay=5500, max_retries=4, ack=True)
 
-        assert msg["_headers"] == {"x-retry-count": 1, "x-max-retries": 4}
+        assert msg["h"] == {"x-retry-count": 1, "x-max-retries": 4}
         assert client.rpc.call_args_list == [
             call(
                 "send",
@@ -277,13 +277,13 @@ class TestSupabaseConsumerConfirm:
         confirm, client, msg = self._make_confirm(
             msg_id=12,
             message={
-                "_body": "hello",
-                "_headers": {"custom": "val", "x-retry-count": 2},
+                "b": "hello",
+                "h": {"custom": "val", "x-retry-count": 2},
             },
         )
         confirm.retry(delay=1000, max_retries=5, ack=False)
 
-        assert msg["_headers"] == {
+        assert msg["h"] == {
             "custom": "val",
             "x-retry-count": 3,
             "x-max-retries": 5,
@@ -302,7 +302,7 @@ class TestSupabaseConsumerConfirm:
         confirm, client, msg = self._make_confirm(msg_id=13)
         confirm.retry(delay=-500, max_retries=0, ack=True)
 
-        assert msg["_headers"] == {"x-retry-count": 1, "x-max-retries": 1}
+        assert msg["h"] == {"x-retry-count": 1, "x-max-retries": 1}
         assert client.rpc.call_args_list == [
             call(
                 "send",
@@ -338,24 +338,24 @@ class TestSupabaseConsumer:
     def test_message_expired(self):
         assert not SupabaseConsumer.message_expired(None)  # type: ignore[arg-type]
         assert not SupabaseConsumer.message_expired({})
-        assert not SupabaseConsumer.message_expired({"_headers": None})
-        assert not SupabaseConsumer.message_expired({"_headers": {"x-retry-count": 2}})
-        assert not SupabaseConsumer.message_expired({"_headers": {"x-max-retries": 2}})
+        assert not SupabaseConsumer.message_expired({"h": None})
+        assert not SupabaseConsumer.message_expired({"h": {"x-retry-count": 2}})
+        assert not SupabaseConsumer.message_expired({"h": {"x-max-retries": 2}})
         assert not SupabaseConsumer.message_expired(
-            {"_headers": {"x-retry-count": "3", "x-max-retries": 2}}
+            {"h": {"x-retry-count": "3", "x-max-retries": 2}}
         )
         assert not SupabaseConsumer.message_expired(
-            {"_headers": {"x-retry-count": 2, "x-max-retries": 2}}
+            {"h": {"x-retry-count": 2, "x-max-retries": 2}}
         )
         assert SupabaseConsumer.message_expired(
-            {"_headers": {"x-retry-count": 3, "x-max-retries": 2}}
+            {"h": {"x-retry-count": 3, "x-max-retries": 2}}
         )
 
     def test_process_data_valid_message_invokes_callback(self):
         cb = MagicMock()
         client = MagicMock()
         consumer = self._make_consumer(callback=cb)
-        msg_obj = {"msg_id": 101, "message": {"_body": "payload"}}
+        msg_obj = {"msg_id": 101, "message": {"b": "payload"}}
 
         consumer.process_data(client, msg_obj)
 
@@ -374,8 +374,8 @@ class TestSupabaseConsumer:
         msg_obj = {
             "msg_id": 102,
             "message": {
-                "_body": "payload",
-                "_headers": {"x-retry-count": 4, "x-max-retries": 3},
+                "b": "payload",
+                "h": {"x-retry-count": 4, "x-max-retries": 3},
             },
         }
 
@@ -406,7 +406,7 @@ class TestSupabaseConsumer:
         consumer = self._make_consumer(callback=cb)
 
         resp_with_data = MagicMock()
-        resp_with_data.data = [{"msg_id": 1, "message": {"_body": "hello"}}]
+        resp_with_data.data = [{"msg_id": 1, "message": {"b": "hello"}}]
         resp_empty = MagicMock()
         resp_empty.data = []
 

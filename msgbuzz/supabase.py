@@ -43,7 +43,7 @@ class SupabaseMessageBus(MessageBus):
             "send",
             {
                 "queue_name": topic_name,
-                "message": {"_body": message.decode("utf-8")},
+                "message": {"b": message.decode("utf-8")},
             },
         ).execute()
 
@@ -239,7 +239,7 @@ class SupabaseConsumer(multiprocessing.Process):
             return confirm.nack()
 
         try:
-            actual_message = message["_body"].encode("utf-8")
+            actual_message = message["b"].encode("utf-8")
         except Exception:
             _logger.warning("Invalid message format")
             return confirm.nack()
@@ -248,11 +248,9 @@ class SupabaseConsumer(multiprocessing.Process):
 
     @staticmethod
     def message_expired(message: dict) -> bool:
-        if isinstance(message, dict) and (
-            _headers := message.get("_headers") or dict()
-        ):
-            retry_count = _headers.get("x-retry-count")
-            max_retries = _headers.get("x-max-retries")
+        if isinstance(message, dict) and (h := message.get("h") or dict()):
+            retry_count = h.get("x-retry-count")
+            max_retries = h.get("x-max-retries")
             if isinstance(retry_count, int) and isinstance(max_retries, int):
                 return retry_count > max_retries
         return False
@@ -300,10 +298,10 @@ class SupabaseConsumerConfirm(ConsumerConfirm):
         delay = max(delay, 0)
         max_retries = max(max_retries, 1)
 
-        _headers = self.message.get("_headers") or dict()
-        _headers["x-retry-count"] = (_headers.get("x-retry-count") or 0) + 1
-        _headers["x-max-retries"] = max_retries
-        self.message["_headers"] = _headers
+        h = self.message.get("h") or dict()
+        h["x-retry-count"] = (h.get("x-retry-count") or 0) + 1
+        h["x-max-retries"] = max_retries
+        self.message["h"] = h
 
         self.client.rpc(
             "send",
