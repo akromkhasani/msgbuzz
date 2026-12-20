@@ -13,6 +13,7 @@ from msgbuzz.redis import (
     RedisConsumerConfirm,
     RedisMessageBus,
     RedisStreamNameGenerator,
+    XackdelRefPolicy,
     _build_client,
     _register_stop_signals,
     _stop_consuming,
@@ -47,12 +48,25 @@ class TestBuildClient:
 
 
 class TestRedisConsumerConfirm:
-    def _make_confirm(self, msg_id=b"1-0", retries=0):
+    def _make_confirm(
+        self,
+        msg_id=b"1-0",
+        retries=0,
+        delete_on_ack=False,
+        xackdel_ref_policy: XackdelRefPolicy = "KEEPREF",
+    ):
         client = MagicMock()
         names = RedisStreamNameGenerator("topic", "group")
         fields = {b"body": b"payload"}
         confirm = RedisConsumerConfirm(
-            client, names, "topic", msg_id, fields, retries=retries
+            client,
+            names,
+            "topic",
+            msg_id,
+            fields,
+            retries=retries,
+            delete_on_ack=delete_on_ack,
+            xackdel_ref_policy=xackdel_ref_policy,
         )
         return confirm, client, names, fields
 
@@ -60,20 +74,50 @@ class TestRedisConsumerConfirm:
         confirm, client, _, _ = self._make_confirm(msg_id=b"1-0")
         confirm.ack()
         client.xack.assert_called_once_with("topic", "group", b"1-0")
+        client.xackdel.assert_not_called()
+
+    def test_ack_with_delete_on_ack(self):
+        confirm, client, _, _ = self._make_confirm(
+            msg_id=b"1-0", delete_on_ack=True, xackdel_ref_policy="ACKED"
+        )
+        confirm.ack()
+        client.xackdel.assert_called_once_with(
+            "topic", "group", b"1-0", ref_policy="ACKED"
+        )
+        client.xack.assert_not_called()
 
     def test_nack(self):
         confirm, client, names, fields = self._make_confirm(msg_id=b"2-0")
         confirm.nack()
-        client.xadd.assert_called_once_with(names.dlq_stream_name(), fields)
-        client.xack.assert_called_once_with("topic", "group", b"2-0")
+        client.pipeline.assert_called_once_with(transaction=True)
+        pipe = client.pipeline.return_value.__enter__.return_value
+        pipe.xadd.assert_called_once_with(names.dlq_stream_name(), fields)
+        pipe.xack.assert_called_once_with("topic", "group", b"2-0")
+        pipe.execute.assert_called_once_with()
+
+    def test_nack_with_delete_on_ack(self):
+        confirm, client, names, fields = self._make_confirm(
+            msg_id=b"2-0", delete_on_ack=True, xackdel_ref_policy="DELREF"
+        )
+        confirm.nack()
+        client.pipeline.assert_called_once_with(transaction=True)
+        pipe = client.pipeline.return_value.__enter__.return_value
+        pipe.xadd.assert_called_once_with(names.dlq_stream_name(), fields)
+        pipe.xackdel.assert_called_once_with(
+            "topic", "group", b"2-0", ref_policy="DELREF"
+        )
+        pipe.xack.assert_not_called()
+        pipe.execute.assert_called_once_with()
 
     def test_retry_with_ack(self):
         confirm, client, names, _ = self._make_confirm(msg_id=b"3-0", retries=1)
         with patch("msgbuzz.redis.time.time", return_value=1000.0):
             confirm.retry(delay=500, max_retries=3, ack=True)
 
-        client.zadd.assert_called_once()
-        zset_name, mapping = client.zadd.call_args[0]
+        client.pipeline.assert_called_once_with(transaction=True)
+        pipe = client.pipeline.return_value.__enter__.return_value
+        pipe.zadd.assert_called_once()
+        zset_name, mapping = pipe.zadd.call_args[0]
         assert zset_name == names.retry_zset_name()
         assert len(mapping) == 1
         raw_payload, score = next(iter(mapping.items()))
@@ -85,15 +129,19 @@ class TestRedisConsumerConfirm:
             "retries": 2,
             "max_retries": 3,
         }
-        client.xack.assert_called_once_with("topic", "group", b"3-0")
+        pipe.xack.assert_called_once_with("topic", "group", b"3-0")
+        pipe.execute.assert_called_once_with()
 
     def test_retry_without_ack_str_id(self):
         confirm, client, _, _ = self._make_confirm(msg_id="4-0", retries=0)
         with patch("msgbuzz.redis.time.time", return_value=10.0):
             confirm.retry(delay=0, max_retries=2, ack=False)
 
-        client.zadd.assert_called_once()
-        client.xack.assert_not_called()
+        client.pipeline.assert_called_once_with(transaction=True)
+        pipe = client.pipeline.return_value.__enter__.return_value
+        pipe.zadd.assert_called_once()
+        pipe.xack.assert_not_called()
+        pipe.execute.assert_called_once_with()
 
 
 class TestRedisMessageBus:
@@ -156,6 +204,27 @@ class TestRedisMessageBus:
             mock_start1.assert_called_once()
             mock_start2.assert_called_once()
             assert mock_signal.call_count >= 1
+
+        assert bus.delete_on_ack is True
+        assert bus.xackdel_ref_policy == "ACKED"
+
+    def test_start_consuming_forwards_delete_on_ack_options(self):
+        bus = RedisMessageBus(delete_on_ack=True, xackdel_ref_policy="ACKED")
+        cb = MagicMock()
+        bus.on("t1", "g1", cb, workers=1)
+        bus.on2("t2", "g2", cb, workers=1)
+
+        with (
+            patch.object(RedisConsumer, "start"),
+            patch.object(RedisConsumer2, "start"),
+            patch("msgbuzz.redis.signal.signal"),
+            patch("msgbuzz.redis.signal.getsignal", return_value=signal.SIG_DFL),
+        ):
+            bus.start_consuming()
+            assert len(bus._consumers) == 2
+            for consumer in bus._consumers:
+                assert consumer._delete_on_ack is True
+                assert consumer._xackdel_ref_policy == "ACKED"
 
     def test_start_consuming_multiple_consumers_without_sigterm(self):
         bus = RedisMessageBus()
@@ -255,7 +324,13 @@ class TestSignalHelpers:
 
 
 class TestRedisConsumer:
-    def _make_consumer(self, cls=RedisConsumer, claim_idle_ms=60_000):
+    def _make_consumer(
+        self,
+        cls=RedisConsumer,
+        claim_idle_ms=60_000,
+        delete_on_ack=False,
+        xackdel_ref_policy: XackdelRefPolicy = "KEEPREF",
+    ):
         cb = MagicMock()
         consumer = cls(
             {"host": "127.0.0.1", "port": 6379},
@@ -265,6 +340,8 @@ class TestRedisConsumer:
             block_ms=100,
             claim_idle_ms=claim_idle_ms,
             consumer_name="c1",
+            delete_on_ack=delete_on_ack,
+            xackdel_ref_policy=xackdel_ref_policy,
         )
         return consumer, cb
 
@@ -345,6 +422,28 @@ class TestRedisConsumer:
             {b"body": b"expired", b"retries": b"4", b"max_retries": b"3"},
         )
         client.xack.assert_called_once_with("topic", "group", b"2-0")
+
+    def test_handle_entries_expired_with_delete_on_ack(self):
+        consumer, cb = self._make_consumer(
+            delete_on_ack=True, xackdel_ref_policy="DELREF"
+        )
+        client = MagicMock()
+        entries = [
+            (b"1-0", {b"body": b"ok"}),
+            (
+                b"2-0",
+                {b"body": b"expired", b"retries": b"4", b"max_retries": b"3"},
+            ),
+        ]
+        consumer._handle_entries(client, b"topic", entries)
+
+        confirm, _ = cb.call_args[0]
+        assert confirm._delete_on_ack is True
+        assert confirm._xackdel_ref_policy == "DELREF"
+        client.xackdel.assert_called_once_with(
+            "topic", "group", b"2-0", ref_policy="DELREF"
+        )
+        client.xack.assert_not_called()
 
     def test_read_once_blocking_and_reclaim(self):
         consumer, cb = self._make_consumer()

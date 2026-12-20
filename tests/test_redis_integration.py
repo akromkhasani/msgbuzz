@@ -274,3 +274,42 @@ class TestRedisIntegration:
                 _stop_consumer(consumer_b)
                 _cleanup_topic(topic, "group_a")
                 _cleanup_topic(topic, "group_b")
+
+    def test_delete_on_ack_removes_stream_entry(self):
+        topic = f"it_redis_{uuid4().hex[:8]}"
+        group = "worker"
+
+        with mp.Manager() as manager:
+            out_q = manager.Queue()
+            consumer = RedisConsumer(
+                _redis_config(),
+                topic,
+                group,
+                partial(_ack_callback, out_q),
+                block_ms=200,
+                delete_on_ack=True,
+                xackdel_ref_policy="DELREF",
+            )
+            consumer.start()
+            try:
+                _wait_for_group(topic, group)
+                with RedisMessageBus(**_redis_config()) as bus:
+                    bus.publish(topic, b"ephemeral")
+
+                assert out_q.get(timeout=10) == b"ephemeral"
+
+                client = _redis_client()
+                try:
+                    deadline = time.monotonic() + 5.0
+                    entries = [1]
+                    while time.monotonic() < deadline:
+                        entries = client.xrange(topic)
+                        if not entries:
+                            break
+                        time.sleep(0.1)
+                    assert entries == []
+                finally:
+                    client.close()
+            finally:
+                _stop_consumer(consumer)
+                _cleanup_topic(topic, group)

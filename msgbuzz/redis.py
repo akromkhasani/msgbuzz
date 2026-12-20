@@ -7,10 +7,11 @@ import signal
 import threading
 import time
 from functools import partial
-from typing import cast
+from typing import Literal, cast
 from uuid import uuid4
 
 import redis
+from redis.client import Pipeline
 from redis.exceptions import ResponseError
 
 from .generic import CallbackType, ConsumerConfirm, MessageBus
@@ -41,6 +42,23 @@ class RedisStreamNameGenerator:
         return f"{self._topic_name}.{self._client_group}__failed"
 
 
+XackdelRefPolicy = Literal["KEEPREF", "DELREF", "ACKED"]
+
+
+def _ack_message(
+    client: redis.Redis | Pipeline,
+    stream_name: str,
+    group_name: str,
+    msg_id: bytes | str,
+    delete_on_ack: bool = True,
+    ref_policy: XackdelRefPolicy = "ACKED",
+) -> None:
+    if delete_on_ack:
+        client.xackdel(stream_name, group_name, msg_id, ref_policy=ref_policy)
+    else:
+        client.xack(stream_name, group_name, msg_id)
+
+
 def _build_client(conn_kwargs: dict) -> redis.Redis:
     kwargs = dict(conn_kwargs)
     url = kwargs.pop("url", None)
@@ -63,6 +81,8 @@ class RedisMessageBus(MessageBus):
         block_ms: int = 1000,
         claim_idle_ms: int = 600_000,
         maxlen: int | None = None,
+        delete_on_ack: bool = True,
+        xackdel_ref_policy: XackdelRefPolicy = "ACKED",
         **kwargs,
     ):
         self._conn_kwargs = {
@@ -76,6 +96,8 @@ class RedisMessageBus(MessageBus):
         self.block_ms = block_ms
         self.claim_idle_ms = claim_idle_ms
         self.maxlen = maxlen
+        self.delete_on_ack = delete_on_ack
+        self.xackdel_ref_policy: XackdelRefPolicy = xackdel_ref_policy
         self._subscribers: dict[str, tuple[str, CallbackType, int]] = {}
         self._subscribers2: dict[str, tuple[str, CallbackType, int]] = {}
         self._consumers: list[RedisConsumer | RedisConsumer2] = []
@@ -155,6 +177,8 @@ class RedisMessageBus(MessageBus):
                         callback,
                         block_ms=self.block_ms,
                         claim_idle_ms=self.claim_idle_ms,
+                        delete_on_ack=self.delete_on_ack,
+                        xackdel_ref_policy=self.xackdel_ref_policy,
                     )
                 )
         for topic_name, (
@@ -171,6 +195,8 @@ class RedisMessageBus(MessageBus):
                         callback,
                         block_ms=self.block_ms,
                         claim_idle_ms=self.claim_idle_ms,
+                        delete_on_ack=self.delete_on_ack,
+                        xackdel_ref_policy=self.xackdel_ref_policy,
                     )
                 )
 
@@ -274,6 +300,8 @@ class RedisConsumer(multiprocessing.Process):
         block_ms: int = 1000,
         claim_idle_ms: int = 600_000,
         consumer_name: str | None = None,
+        delete_on_ack: bool = True,
+        xackdel_ref_policy: XackdelRefPolicy = "ACKED",
     ):
         super().__init__()
         self._conn_kwargs = conn_kwargs
@@ -284,6 +312,8 @@ class RedisConsumer(multiprocessing.Process):
         self._block_ms = block_ms
         self._claim_idle_ms = claim_idle_ms
         self._consumer_name = consumer_name
+        self._delete_on_ack = delete_on_ack
+        self._xackdel_ref_policy: XackdelRefPolicy = xackdel_ref_policy
 
     def _ensure_groups(self, client: redis.Redis) -> None:
         group = self._names.group_name()
@@ -352,11 +382,25 @@ class RedisConsumer(multiprocessing.Process):
             )
             if max_retries is not None and retries > max_retries:
                 client.xadd(self._names.dlq_stream_name(), fields)
-                client.xack(stream_name, group, msg_id)
+                _ack_message(
+                    client,
+                    stream_name,
+                    group,
+                    msg_id,
+                    self._delete_on_ack,
+                    self._xackdel_ref_policy,
+                )
                 continue
 
             confirm = RedisConsumerConfirm(
-                client, self._names, stream_name, msg_id, fields, retries
+                client,
+                self._names,
+                stream_name,
+                msg_id,
+                fields,
+                retries,
+                delete_on_ack=self._delete_on_ack,
+                xackdel_ref_policy=self._xackdel_ref_policy,
             )
             self._callback(confirm, body)
 
@@ -435,6 +479,8 @@ class RedisConsumerConfirm(ConsumerConfirm):
         msg_id: bytes | str,
         fields: dict,
         retries: int = 0,
+        delete_on_ack: bool = True,
+        xackdel_ref_policy: XackdelRefPolicy = "ACKED",
     ):
         self._client = client
         self._names = names
@@ -442,13 +488,24 @@ class RedisConsumerConfirm(ConsumerConfirm):
         self._msg_id = msg_id
         self._fields = fields
         self._retries = retries
+        self._delete_on_ack = delete_on_ack
+        self._xackdel_ref_policy: XackdelRefPolicy = xackdel_ref_policy
 
-    def ack(self):
-        self._client.xack(self._stream_key, self._names.group_name(), self._msg_id)
+    def ack(self, pipe: Pipeline | None = None):
+        _ack_message(
+            pipe or self._client,
+            self._stream_key,
+            self._names.group_name(),
+            self._msg_id,
+            self._delete_on_ack,
+            self._xackdel_ref_policy,
+        )
 
     def nack(self):
-        self._client.xadd(self._names.dlq_stream_name(), self._fields)
-        self._client.xack(self._stream_key, self._names.group_name(), self._msg_id)
+        with self._client.pipeline(transaction=True) as pipe:
+            pipe.xadd(self._names.dlq_stream_name(), self._fields)
+            self.ack(pipe)
+            pipe.execute()
 
     def retry(self, delay: int = 60_000, max_retries: int = 3, ack: bool = True):
         due_at_ms = int(time.time() * 1000) + delay
@@ -465,6 +522,8 @@ class RedisConsumerConfirm(ConsumerConfirm):
                 "max_retries": max_retries,
             }
         ).encode("utf-8")
-        self._client.zadd(self._names.retry_zset_name(), {payload: due_at_ms})
-        if ack:
-            self.ack()
+        with self._client.pipeline(transaction=True) as pipe:
+            pipe.zadd(self._names.retry_zset_name(), {payload: due_at_ms})
+            if ack:
+                self.ack(pipe)
+            pipe.execute()
