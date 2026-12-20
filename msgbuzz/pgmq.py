@@ -17,7 +17,8 @@ _logger = logging.getLogger(__name__)
 
 class Client(PGMQueue):
     def close(self):
-        self.pool.close()
+        if self.pool:
+            self.pool.close()
 
     def __enter__(self):
         return self
@@ -69,7 +70,7 @@ class PgmqMessageBus(MessageBus):
     ):
         if create_exchange:
             self.client.create_queue(topic_name, unlogged=unlogged)
-        self.client.send(topic_name, {"_body": message.decode("utf-8")})
+        self.client.send(topic_name, {"b": message.decode("utf-8")})
 
     def on(
         self,
@@ -153,11 +154,19 @@ class PgmqMessageBus(MessageBus):
 
 
 class PgmqConsumerConfirm(ConsumerConfirm):
-    def __init__(self, client: Client, topic_name: str, msg_id: int, message: dict):
+    def __init__(
+        self,
+        client: Client,
+        topic_name: str,
+        msg_id: int,
+        message: dict,
+        headers: dict | None = None,
+    ):
         self.client = client
         self.topic_name = topic_name
         self.msg_id = msg_id
         self.message = message
+        self.headers = headers
 
     def ack(self):
         self.client.delete(self.topic_name, self.msg_id)
@@ -175,13 +184,20 @@ class PgmqConsumerConfirm(ConsumerConfirm):
         delay = max(delay, 0)
         max_retries = max(max_retries, 1)
 
-        _headers = self.message.get("_headers") or dict()
-        _headers["x-retry-count"] = (_headers.get("x-retry-count") or 0) + 1
-        _headers["x-max-retries"] = max_retries
-        self.message["_headers"] = _headers
+        headers = self.headers or dict()
+        retry_count = (headers.get("x-retry-count") or 0) + 1
+
+        if retry_count > max_retries:
+            return self.nack()
+
+        headers["x-retry-count"] = retry_count
+        headers["x-max-retries"] = max_retries
 
         self.client.send(
-            queue=self.topic_name, message=self.message, delay=ceil(delay / 1000)
+            queue=self.topic_name,
+            message=self.message,
+            headers=headers,
+            delay=ceil(delay / 1000),
         )
         if ack:
             self.ack()
@@ -282,13 +298,16 @@ class PgmqConsumer(multiprocessing.Process):
 
     def process_data(self, client: Client, msg_obj: PgmqMessage) -> None:
         message = msg_obj.message
-        confirm = PgmqConsumerConfirm(client, self.topic_name, msg_obj.msg_id, message)
+        headers = msg_obj.headers
+        confirm = PgmqConsumerConfirm(
+            client, self.topic_name, msg_obj.msg_id, message, headers
+        )
 
-        if self.message_expired(message):
+        if self.message_expired(headers):
             return confirm.nack()
 
         try:
-            actual_message = message["_body"].encode("utf-8")
+            actual_message = message["b"].encode("utf-8")
         except Exception:
             _logger.warning("Invalid message format")
             return confirm.nack()
@@ -296,12 +315,10 @@ class PgmqConsumer(multiprocessing.Process):
         self.callback(confirm, actual_message)
 
     @staticmethod
-    def message_expired(message: dict) -> bool:
-        if isinstance(message, dict) and (
-            _headers := message.get("_headers") or dict()
-        ):
-            retry_count = _headers.get("x-retry-count")
-            max_retries = _headers.get("x-max-retries")
+    def message_expired(headers: dict | None) -> bool:
+        if isinstance(headers, dict):
+            retry_count = headers.get("x-retry-count")
+            max_retries = headers.get("x-max-retries")
             if isinstance(retry_count, int) and isinstance(max_retries, int):
                 return retry_count > max_retries
         return False

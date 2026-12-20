@@ -1,12 +1,13 @@
 import logging
 import multiprocessing
 import signal
+import threading
 from functools import partial
 from time import sleep
+from typing import cast
 
 import pika
-from pika.adapters.blocking_connection import BlockingChannel
-from pika.channel import Channel
+from pika.adapters.thread_safe_connection import Channel
 from pika.exceptions import AMQPError
 from pika.spec import Basic, BasicProperties
 
@@ -17,7 +18,7 @@ _logger = logging.getLogger(__name__)
 
 class RabbitMqMessageBus(MessageBus):
 
-    def __init__(self, host="localhost", port=5672, url=None, **kwargs):
+    def __init__(self, host="127.0.0.1", port=5672, url=None, **kwargs):
         self.host = host
         self.port = port
         self.url = url
@@ -45,7 +46,8 @@ class RabbitMqMessageBus(MessageBus):
         return self.__credentials
 
     def close(self):
-        pass
+        if self._conn and not self._conn.is_closed:
+            self._conn.close()
 
     def __enter__(self):
         return self
@@ -173,7 +175,7 @@ class RabbitMqMessageBus(MessageBus):
     @property
     def conn(self):
         if not self._conn or self._conn.is_closed:
-            self._conn = pika.BlockingConnection(self._conn_params)
+            self._conn = pika.Connection(self._conn_params)
         return self._conn
 
     def _publish(
@@ -255,7 +257,11 @@ class RabbitMqConsumer(multiprocessing.Process):
 
     def run(self):
         # create new conn
-        conn = pika.BlockingConnection(self._conn_params)
+        stop_event = threading.Event()
+        conn = pika.Connection(
+            self._conn_params,
+            on_close_callback=lambda _conn, _reason: stop_event.set(),
+        )
 
         self.register_queues(conn)
 
@@ -263,32 +269,11 @@ class RabbitMqConsumer(multiprocessing.Process):
         channel = conn.channel()
         channel.basic_qos(prefetch_count=1)
 
-        breaker = {"break": False}
-        prev_sigint_handler = signal.getsignal(signal.SIGINT)
-        signal.signal(
-            signal.SIGINT,
-            partial(
-                _stop_consuming,
-                chan=channel,
-                prev_handler=prev_sigint_handler,
-                breaker=breaker,
-            ),
-        )
-        if hasattr(signal, "SIGTERM"):
-            prev_sigterm_handler = signal.getsignal(signal.SIGTERM)
-            signal.signal(
-                signal.SIGTERM,
-                partial(
-                    _stop_consuming,
-                    chan=channel,
-                    prev_handler=prev_sigterm_handler,
-                    breaker=breaker,
-                ),
-            )
+        _register_stop_signals(stop_event)
 
         # start consuming
         wrapped_callback = _callback_wrapper(conn, self._name_generator, self._callback)
-        channel.basic_consume(
+        consumer_tag = channel.basic_consume(
             queue=self._name_generator.queue_name(),
             auto_ack=False,
             on_message_callback=wrapped_callback,
@@ -297,13 +282,16 @@ class RabbitMqConsumer(multiprocessing.Process):
         _logger.info(
             f"Waiting incoming message for topic: {self._name_generator.exchange_name()}. To exit press Ctrl+C"
         )
-        channel.start_consuming()
+        stop_event.wait()
 
-        conn.close()
+        if channel.is_open:
+            channel.basic_cancel(consumer_tag)
+        if conn.is_open:
+            conn.close()
 
         _logger.info(f"Consumer stopped")
 
-    def register_queues(self, conn: pika.BlockingConnection):
+    def register_queues(self, conn: pika.Connection):
         q_names = self._name_generator
         channel = conn.channel()
 
@@ -352,7 +340,7 @@ class RabbitMqConsumer(multiprocessing.Process):
         channel.close()
 
     @staticmethod
-    def message_expired(properties):
+    def message_expired(properties: BasicProperties):
         return (
             properties.headers
             and properties.headers.get("x-death")
@@ -365,48 +353,26 @@ class RabbitMqConsumer(multiprocessing.Process):
 class RabbitMqConsumer2(RabbitMqConsumer):
     def run(self):
         # create new conn
-        conn = pika.BlockingConnection(self._conn_params)
+        stop_event = threading.Event()
+        conn = pika.Connection(
+            self._conn_params,
+            on_close_callback=lambda _conn, _reason: stop_event.set(),
+        )
 
         self.register_queues(conn)
 
         # create channel
         channel = conn.channel()
 
-        breaker = {"break": False}
-        prev_sigint_handler = signal.getsignal(signal.SIGINT)
-        signal.signal(
-            signal.SIGINT,
-            partial(
-                _stop_consuming,
-                chan=channel,
-                prev_handler=prev_sigint_handler,
-                breaker=breaker,
-            ),
-        )
-        if hasattr(signal, "SIGTERM"):
-            prev_sigterm_handler = signal.getsignal(signal.SIGTERM)
-            signal.signal(
-                signal.SIGTERM,
-                partial(
-                    _stop_consuming,
-                    chan=channel,
-                    prev_handler=prev_sigterm_handler,
-                    breaker=breaker,
-                ),
-            )
+        _register_stop_signals(stop_event)
 
         _logger.info(
             f"Waiting incoming message for topic: {self._name_generator.exchange_name()}. To exit press Ctrl+C"
         )
 
         # start consuming
-        while True:
-            if breaker["break"]:
-                break
-
-            get_resp: tuple[
-                Basic.GetOk | None, BasicProperties | None, bytes | None
-            ] = channel.basic_get(self._name_generator.queue_name())
+        while not stop_event.is_set():
+            get_resp = channel.basic_get(self._name_generator.queue_name())
             if not get_resp:
                 sleep(1)
                 continue
@@ -416,7 +382,12 @@ class RabbitMqConsumer2(RabbitMqConsumer):
                 sleep(1)
                 continue
 
+            method = cast(Basic.GetOk, method)
+            properties = cast(BasicProperties, properties)
+            body = cast(bytes | None, body)
+
             if RabbitMqConsumer.message_expired(properties):
+                assert isinstance(method.delivery_tag, int)
                 channel.basic_nack(method.delivery_tag, requeue=False)
                 continue
 
@@ -427,19 +398,40 @@ class RabbitMqConsumer2(RabbitMqConsumer):
                 body,
             )
 
-        conn.close()
+        if conn.is_open:
+            conn.close()
 
         _logger.info(f"Consumer stopped")
 
 
+def _register_stop_signals(stop_event: threading.Event) -> None:
+    prev_sigint_handler = signal.getsignal(signal.SIGINT)
+    signal.signal(
+        signal.SIGINT,
+        partial(
+            _stop_consuming,
+            prev_handler=prev_sigint_handler,
+            stop_event=stop_event,
+        ),
+    )
+    if hasattr(signal, "SIGTERM"):
+        prev_sigterm_handler = signal.getsignal(signal.SIGTERM)
+        signal.signal(
+            signal.SIGTERM,
+            partial(
+                _stop_consuming,
+                prev_handler=prev_sigterm_handler,
+                stop_event=stop_event,
+            ),
+        )
+
+
 def _stop_consuming(
-    signum, frame, chan=None, prev_handler=None, breaker: dict | None = None
+    signum, frame, prev_handler=None, stop_event: threading.Event | None = None
 ):
     _logger.warning("Stopping consumer...")
-    if breaker is not None:
-        breaker["break"] = True
-    if chan:
-        chan.stop_consuming()
+    if stop_event is not None:
+        stop_event.set()
 
     if callable(prev_handler):
         prev_handler(signum, frame)
@@ -480,7 +472,7 @@ class RabbitMqConsumerConfirm(ConsumerConfirm):
         self,
         conn,
         names_gen: RabbitMqQueueNameGenerator,
-        channel: Channel | BlockingChannel,
+        channel: Channel,
         delivery: Basic.Deliver | Basic.GetOk,
         properties: BasicProperties,
         body,
@@ -503,37 +495,33 @@ class RabbitMqConsumerConfirm(ConsumerConfirm):
         self._conn = conn
 
     def ack(self):
-        def cb():
-            self._channel.basic_ack(delivery_tag=self._delivery.delivery_tag)
-
-        self._conn.add_callback_threadsafe(cb)
+        assert isinstance(self._delivery.delivery_tag, int)
+        self._channel.basic_ack(delivery_tag=self._delivery.delivery_tag)
 
     def nack(self):
-        def cb():
-            self._channel.basic_nack(
-                delivery_tag=self._delivery.delivery_tag, requeue=False
-            )
-
-        self._conn.add_callback_threadsafe(cb)
+        assert isinstance(self._delivery.delivery_tag, int)
+        self._channel.basic_nack(
+            delivery_tag=self._delivery.delivery_tag, requeue=False
+        )
 
     def retry(self, delay=60000, max_retries=3, ack: bool = True):
-        def cb():
-            # publish to retry queue
-            self._properties.expiration = str(delay)
-            if self._properties.headers is None:
-                self._properties.headers = {}
-            self._properties.headers["x-max-retries"] = max_retries  # type: ignore
+        if ack:
+            assert isinstance(self._delivery.delivery_tag, int)
 
-            q_names = self.names_gen
-            self._channel.basic_publish(
-                "", q_names.retry_queue_name(), self._body, properties=self._properties
-            )
+        # publish to retry queue
+        self._properties.expiration = str(delay)
+        if self._properties.headers is None:
+            self._properties.headers = {}
+        self._properties.headers["x-max-retries"] = max_retries  # type: ignore
 
-            if ack:
-                # ack
-                self._channel.basic_ack(delivery_tag=self._delivery.delivery_tag)
+        q_names = self.names_gen
+        self._channel.basic_publish(
+            "", q_names.retry_queue_name(), self._body, properties=self._properties
+        )
 
-        self._conn.add_callback_threadsafe(cb)
+        if ack:
+            # pyrefly: ignore[bad-argument-type]
+            self._channel.basic_ack(delivery_tag=self._delivery.delivery_tag)
 
 
 def _callback_wrapper(conn, names_gen: RabbitMqQueueNameGenerator, callback):
