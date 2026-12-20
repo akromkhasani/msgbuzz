@@ -20,8 +20,8 @@ def _redis_config() -> dict:
     return {
         "host": "127.0.0.1",
         "port": int(os.environ.get("REDIS_PORT", "6379")),
-        "username": os.environ.get("REDIS_USER", "msgbuzz"),
-        "password": os.environ.get("REDIS_PASSWORD", "msgbuzz"),
+        "username": "default",
+        "password": os.environ.get("REDIS_PASSWORD", "redis"),
     }
 
 
