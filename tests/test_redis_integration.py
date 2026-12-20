@@ -164,7 +164,7 @@ class TestRedisIntegration:
                     assert dlq_entries is not None
                     assert len(dlq_entries) == 1
                     # pyrefly: ignore[unsupported-operation]
-                    assert dlq_entries[0][1][b"body"] == b"bad redis"
+                    assert dlq_entries[0][1][b"b"] == b"bad redis"
                 finally:
                     client.close()
             finally:
@@ -232,7 +232,7 @@ class TestRedisIntegration:
                     assert dlq_entries is not None
                     assert len(dlq_entries) == 1
                     # pyrefly: ignore[unsupported-operation]
-                    assert dlq_entries[0][1][b"body"] == b"doomed"
+                    assert dlq_entries[0][1][b"b"] == b"doomed"
                 finally:
                     client.close()
             finally:

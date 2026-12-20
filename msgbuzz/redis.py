@@ -132,7 +132,7 @@ class RedisMessageBus(MessageBus):
         if effective_maxlen is not None:
             xadd_kwargs["maxlen"] = effective_maxlen
             xadd_kwargs["approximate"] = True
-        self.client.xadd(topic_name, {b"body": message}, **xadd_kwargs)
+        self.client.xadd(topic_name, {b"b": message}, **xadd_kwargs)
 
     def on(
         self,
@@ -333,13 +333,13 @@ class RedisConsumer(multiprocessing.Process):
             if client.zrem(zset, raw) != 1:
                 continue
             data = json.loads(raw.decode("utf-8"))
-            body = base64.b64decode(data["body"])
+            body = base64.b64decode(data["b"])
             client.xadd(
                 self._names.retry_stream_name(),
                 {
-                    b"body": body,
-                    b"retries": str(data["retries"]).encode("utf-8"),
-                    b"max_retries": str(data["max_retries"]).encode("utf-8"),
+                    b"b": body,
+                    b"r": str(data["r"]).encode("utf-8"),
+                    b"mr": str(data["mr"]).encode("utf-8"),
                 },
             )
 
@@ -375,11 +375,9 @@ class RedisConsumer(multiprocessing.Process):
         )
         group = self._names.group_name()
         for msg_id, fields in entries:
-            body = fields[b"body"]
-            retries = int(fields.get(b"retries", b"0"))
-            max_retries = (
-                int(fields[b"max_retries"]) if b"max_retries" in fields else None
-            )
+            body = fields[b"b"]
+            retries = int(fields.get(b"r", b"0"))
+            max_retries = int(fields[b"mr"]) if b"mr" in fields else None
             if max_retries is not None and retries > max_retries:
                 client.xadd(self._names.dlq_stream_name(), fields)
                 _ack_message(
@@ -517,9 +515,9 @@ class RedisConsumerConfirm(ConsumerConfirm):
         payload = json.dumps(
             {
                 "id": msg_id_str,
-                "body": base64.b64encode(self._fields[b"body"]).decode("ascii"),
-                "retries": self._retries + 1,
-                "max_retries": max_retries,
+                "b": base64.b64encode(self._fields[b"b"]).decode("ascii"),
+                "r": self._retries + 1,
+                "mr": max_retries,
             }
         ).encode("utf-8")
         with self._client.pipeline(transaction=True) as pipe:
